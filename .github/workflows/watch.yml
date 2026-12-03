@@ -1,0 +1,62 @@
+name: Doomsday booking watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # every 5 minutes (GitHub may run it a few minutes late)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test notification with the current status"
+        type: boolean
+        default: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check Cue Cinemas page
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NOTIFY_EMAIL: ${{ secrets.NOTIFY_EMAIL }}
+          IS_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test }}
+        run: |
+          URL="https://cuecinemas.com/Browsing/Movies/Details/f-F000001483"
+
+          notify () {
+            # $1 = title, $2 = message, $3 = priority
+            EXTRA=()
+            if [ -n "$NOTIFY_EMAIL" ]; then EXTRA+=(-H "Email: $NOTIFY_EMAIL"); fi
+            curl -sS -m 20 \
+              -H "Title: $1" \
+              -H "Priority: $3" \
+              -H "Tags: movie_camera" \
+              -H "Click: $URL" \
+              "${EXTRA[@]}" \
+              -d "$2" \
+              "https://ntfy.sh/$NTFY_TOPIC"
+          }
+
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "::error::NTFY_TOPIC secret is not set"; exit 1
+          fi
+
+          HTML=$(curl -sL -m 30 \
+            -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36" \
+            "$URL") || HTML=""
+
+          if ! echo "$HTML" | grep -qi "Doomsday"; then
+            STATUS="Could not read the page (site down or blocking GitHub)"
+            echo "::warning::$STATUS"
+            if [ "$IS_TEST" = "true" ]; then notify "Watcher test: problem" "$STATUS" "default"; fi
+            exit 0
+          fi
+
+          if echo "$HTML" | grep -qi "no sessions scheduled"; then
+            STATUS="Still no sessions scheduled"
+            echo "$STATUS"
+            if [ "$IS_TEST" = "true" ]; then notify "Watcher test: working" "$STATUS. You'll get an alert when shows go up." "default"; fi
+          else
+            echo "SHOWS ARE UP"
+            notify "Avengers: Doomsday booking is OPEN" "Showtimes are up on Cue Cinemas. Tap to book now." "urgent"
+          fi
